@@ -1,0 +1,500 @@
+<script type="module">
+    import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+    const SUPABASE_URL = "https://YOUR_PROJECT_REF.supabase.co";
+    const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
+
+    const FIXED_PRICE = 1500;
+    const isSupabaseConfigured =
+      !SUPABASE_URL.includes("YOUR_PROJECT_REF") &&
+      !SUPABASE_ANON_KEY.includes("YOUR_SUPABASE_ANON_KEY");
+
+    const supabase = isSupabaseConfigured
+      ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+      : null;
+
+    let bookingsChannel = null;
+
+    // PWA Manifest & Service Worker
+    const manifestData = {
+      name: "BARBER VIP PROMAX",
+      short_name: "Barber VIP",
+      start_url: "./",
+      display: "standalone",
+      background_color: "#041A13",
+      theme_color: "#06281E",
+      orientation: "portrait",
+      icons: [
+        {
+          src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='44' fill='%2306281E'/%3E%3Ccircle cx='96' cy='96' r='68' fill='none' stroke='%23D4AF37' stroke-width='8'/%3E%3Ctext x='96' y='115' font-size='56' text-anchor='middle' fill='%23F5D77F' font-family='Arial,sans-serif' font-weight='bold'%3EVIP%3C/text%3E%3C/svg%3E",
+          sizes: "192x192",
+          type: "image/svg+xml"
+        }
+      ]
+    };
+    const manifestBlob = new Blob([JSON.stringify(manifestData)], { type: "application/json" });
+    document.getElementById("dynamic-manifest").setAttribute("href", URL.createObjectURL(manifestBlob));
+
+    if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+      const swCode = `
+        const CACHE_NAME = 'barber-vip-promax-v1';
+        self.addEventListener('install', e => {
+          e.waitUntil(caches.open(CACHE_NAME).then(c => c.addAll(['./'])));
+          self.skipWaiting();
+        });
+        self.addEventListener('fetch', e => {
+          e.respondWith(caches.match(e.request).then(r => r || fetch(e.request)));
+        });
+      `;
+      navigator.serviceWorker.register(URL.createObjectURL(new Blob([swCode], { type: "application/javascript" }))).catch(() => {});
+    }
+
+    let deferredPrompt;
+    const installBtn = document.getElementById("installBtn");
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      installBtn.style.display = "inline-block";
+    });
+    installBtn.addEventListener("click", async () => {
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      installBtn.style.display = "none";
+    });
+
+    const DEFAULT_AVATAR = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' fill='%230B3629'/%3E%3Ccircle cx='60' cy='46' r='22' fill='%23D4AF37'/%3E%3Cpath d='M22 108c4-22 20-34 38-34s34 12 38 34' fill='%23D4AF37'/%3E%3C/svg%3E";
+    const DEFAULT_SHOP = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 200'%3E%3Crect width='600' height='200' fill='%23073527'/%3E%3Ctext x='300' y='112' font-size='34' text-anchor='middle' fill='%23D4AF37' font-family='Arial,sans-serif' font-weight='bold'%3EBARBER VIP PROMAX SALON%3C/text%3E%3C/svg%3E";
+
+    const savedOrders = JSON.parse(localStorage.getItem("bvp_orders") || "null");
+    let state = {
+      barber: JSON.parse(localStorage.getItem("bvp_barber") || "null"),
+      orders: savedOrders ? savedOrders.map((o) => ({ ...o, price: FIXED_PRICE })) : [],
+      filter: "all"
+    };
+
+    function saveLocalState() {
+      localStorage.setItem("bvp_barber", JSON.stringify(state.barber));
+      localStorage.setItem("bvp_orders", JSON.stringify(state.orders));
+    }
+
+    function setDbBadge(connected, text) {
+      const dot = document.getElementById("dbDot");
+      const label = document.getElementById("dbStatusText");
+      label.textContent = text;
+      dot.classList.toggle("offline", !connected);
+    }
+
+    async function resolveOrSyncBarber(barberInput) {
+      if (!supabase || !barberInput?.phone) return barberInput;
+
+      const { data: existing, error: fetchErr } = await supabase
+        .from("barbers")
+        .select("*")
+        .eq("phone", barberInput.phone)
+        .maybeSingle();
+
+      if (fetchErr) {
+        console.error("Supabase barber fetch error:", fetchErr);
+        return barberInput;
+      }
+
+      if (existing) {
+        const { data: updated, error: updErr } = await supabase
+          .from("barbers")
+          .update({
+            name: barberInput.name || existing.name,
+            photo_url: barberInput.avatar || existing.photo_url,
+            active: barberInput.available ?? existing.active
+          })
+          .eq("id", existing.id)
+          .select()
+          .single();
+
+        if (updErr) console.error("Supabase barber update error:", updErr);
+        const row = updated || existing;
+        return {
+          id: row.id,
+          name: row.name,
+          shopName: row.shop_name || "",
+          phone: row.phone,
+          avatar: row.photo_url || barberInput.avatar || DEFAULT_AVATAR,
+          shop: barberInput.shop || DEFAULT_SHOP,
+          available: Boolean(row.active)
+        };
+      }
+
+      const { data: inserted, error: insErr } = await supabase
+        .from("barbers")
+        .insert([
+          {
+            name: barberInput.name,
+            phone: barberInput.phone,
+            photo_url: barberInput.avatar || "",
+            active: true
+          }
+        ])
+        .select()
+        .single();
+
+      if (insErr) {
+        console.error("Supabase barber insert error:", insErr);
+        return barberInput;
+      }
+
+      return {
+        id: inserted.id,
+        name: inserted.name,
+        shopName: inserted.shop_name || "",
+        phone: inserted.phone,
+        avatar: inserted.photo_url || barberInput.avatar || DEFAULT_AVATAR,
+        shop: barberInput.shop || DEFAULT_SHOP,
+        available: Boolean(inserted.active)
+      };
+    }
+
+    function mapBookingRow(row) {
+      return {
+        id: row.id,
+        barberId: row.barber_id,
+        clientName: row.customer_name || "زبون VIP",
+        clientPhone: row.customer_phone || "",
+        service: row.visit_type || "حلاقة VIP",
+        price: FIXED_PRICE,
+        timeSlot: row.scheduled_at
+          ? new Date(row.scheduled_at).toLocaleString("ar-DZ", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })
+          : "طلب مباشر",
+        status: row.status || "pending",
+        startedAt: row.status === "working" ? Date.now() : null,
+        createdAt: row.created_at ? new Date(row.created_at).getTime() : 0
+      };
+    }
+
+    async function fetchAndSubscribeBookings(barberId) {
+      if (bookingsChannel) {
+        await supabase?.removeChannel(bookingsChannel);
+        bookingsChannel = null;
+      }
+
+      if (!supabase || !barberId) {
+        setDbBadge(false, isSupabaseConfigured ? "بانتظار ربط حساب الحلاق" : "أضف مفاتيح Supabase أولاً");
+        return;
+      }
+
+      setDbBadge(true, "متصل بـ Supabase مباشر");
+
+      const { data, error } = await supabase
+        .from("bookings")
+        .select("*")
+        .eq("barber_id", barberId)
+        .order("created_at", { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        state.orders = data.map(mapBookingRow);
+        saveLocalState();
+        renderStats();
+        renderOrders();
+      } else if (error) {
+        console.error("Supabase bookings select error:", error);
+        setDbBadge(false, "تحقق من صلاحيات bookings");
+      }
+
+      bookingsChannel = supabase
+        .channel(`bookings-barber-${barberId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "bookings",
+            filter: `barber_id=eq.${barberId}`
+          },
+          async () => {
+            const { data: freshRows } = await supabase
+              .from("bookings")
+              .select("*")
+              .eq("barber_id", barberId)
+              .order("created_at", { ascending: false });
+
+            if (Array.isArray(freshRows)) {
+              state.orders = freshRows.map(mapBookingRow);
+              saveLocalState();
+              renderStats();
+              renderOrders();
+            }
+          }
+        )
+        .subscribe();
+    }
+
+    window.changeOrderStatus = async function (orderId, newStatus) {
+      const order = state.orders.find((o) => o.id === orderId);
+      if (!order) return;
+
+      const startedAt = newStatus === "working" ? (order.startedAt || Date.now()) : order.startedAt;
+      order.status = newStatus;
+      order.price = FIXED_PRICE;
+      order.startedAt = startedAt;
+      saveLocalState();
+      renderStats();
+      renderOrders();
+
+      if (supabase && !String(orderId).startsWith("ORD-")) {
+        const { error } = await supabase
+          .from("bookings")
+          .update({ status: newStatus })
+          .eq("id", orderId);
+
+        if (error) console.error("Supabase status update error:", error);
+      }
+    };
+
+    let tempAvatar = "";
+    let tempShop = "";
+
+    function readImageFile(inputEl, callback) {
+      const file = inputEl.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => callback(e.target.result);
+      reader.readAsDataURL(file);
+    }
+
+    document.getElementById("avatarBox").addEventListener("click", () => document.getElementById("avatarInput").click());
+    document.getElementById("shopBox").addEventListener("click", () => document.getElementById("shopInput").click());
+
+    document.getElementById("avatarInput").addEventListener("change", function () {
+      readImageFile(this, (dataUrl) => {
+        tempAvatar = dataUrl;
+        const img = document.getElementById("avatarPreview");
+        img.src = dataUrl;
+        img.classList.remove("hidden");
+        document.getElementById("avatarPlaceholder").classList.add("hidden");
+      });
+    });
+
+    document.getElementById("shopInput").addEventListener("change", function () {
+      readImageFile(this, (dataUrl) => {
+        tempShop = dataUrl;
+        const img = document.getElementById("shopPreview");
+        img.src = dataUrl;
+        img.classList.remove("hidden");
+        document.getElementById("shopPlaceholder").classList.add("hidden");
+      });
+    });
+
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("barberName").value.trim();
+      const phone = document.getElementById("barberPhone").value.trim();
+
+      const draftBarber = {
+        id: state.barber?.id || null,
+        name,
+        phone,
+        avatar: tempAvatar || (state.barber && state.barber.avatar) || DEFAULT_AVATAR,
+        shop: tempShop || (state.barber && state.barber.shop) || DEFAULT_SHOP,
+        available: true
+      };
+
+      state.barber = await resolveOrSyncBarber(draftBarber);
+      saveLocalState();
+      renderApp();
+    });
+
+    document.getElementById("availabilityBtn").addEventListener("click", async () => {
+      if (!state.barber) return;
+      state.barber.available = !state.barber.available;
+      saveLocalState();
+      renderDashboard();
+
+      if (supabase && state.barber.id) {
+        await supabase
+          .from("barbers")
+          .update({ active: state.barber.available })
+          .eq("id", state.barber.id);
+      }
+    });
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.filter = btn.dataset.filter;
+        renderOrders();
+      });
+    });
+
+    const sampleClients = ["سفيان قاسمي", "وليد بن سالم", "بلال رحماني", "فارس دحماني"];
+
+    document.getElementById("simulateOrderBtn").addEventListener("click", async () => {
+      if (!state.barber) return;
+      const client = sampleClients[Math.floor(Math.random() * sampleClients.length)];
+
+      if (supabase && state.barber.id) {
+        const { error } = await supabase.from("bookings").insert([
+          {
+            barber_id: state.barber.id,
+            customer_name: client,
+            customer_phone: state.barber.phone,
+            visit_type: "حلاقة VIP",
+            scheduled_at: new Date().toISOString(),
+            status: "pending"
+          }
+        ]);
+        if (error) console.error("Supabase insert booking error:", error);
+      } else {
+        state.orders.unshift({
+          id: "ORD-" + Math.floor(200 + Math.random() * 799),
+          clientName: client,
+          service: "حلاقة VIP",
+          price: FIXED_PRICE,
+          timeSlot: "الآن — طلب مباشر",
+          status: "pending",
+          startedAt: null,
+          createdAt: Date.now()
+        });
+        saveLocalState();
+        renderStats();
+        renderOrders();
+      }
+    });
+
+    document.getElementById("logoutBtn").addEventListener("click", async () => {
+      if (bookingsChannel && supabase) {
+        await supabase.removeChannel(bookingsChannel);
+        bookingsChannel = null;
+      }
+      document.getElementById("barberName").value = state.barber ? state.barber.name : "";
+      document.getElementById("barberPhone").value = state.barber ? state.barber.phone : "";
+      document.getElementById("dashboardView").classList.add("hidden");
+      document.getElementById("loginView").classList.remove("hidden");
+    });
+
+    function statusBadge(status) {
+      const map = {
+        pending: ["قيد الانتظار", "st-pending"],
+        accepted: ["تم القبول", "st-accepted"],
+        working: ["قيد الحلاقة", "st-working"],
+        completed: ["مكتمل", "st-completed"],
+        cancelled: ["مرفوض", "st-cancelled"]
+      };
+      const [label, cls] = map[status] || ["غير معروف", "st-pending"];
+      return `<span class="badge ${cls}">${label}</span>`;
+    }
+
+    function formatElapsed(startedAt) {
+      if (!startedAt) return "00:00";
+      const diffSec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      const mins = String(Math.floor(diffSec / 60)).padStart(2, "0");
+      const secs = String(diffSec % 60).padStart(2, "0");
+      return `${mins}:${secs}`;
+    }
+
+    function renderStats() {
+      const pendingCount = state.orders.filter((o) => o.status === "pending").length;
+      const completedOrders = state.orders.filter((o) => o.status === "completed");
+      const earnings = completedOrders.length * FIXED_PRICE;
+
+      document.getElementById("statNew").textContent = pendingCount;
+      document.getElementById("statDone").textContent = completedOrders.length;
+      document.getElementById("statEarnings").textContent = earnings.toLocaleString("ar-DZ");
+    }
+
+    function renderOrders() {
+      const list = document.getElementById("ordersList");
+      const filtered = state.orders.filter((o) => {
+        if (state.filter === "all") return true;
+        if (state.filter === "active") return o.status === "accepted" || o.status === "working";
+        return o.status === state.filter;
+      });
+
+      if (filtered.length === 0) {
+        list.innerHTML = `<div class="card" style="text-align:center; color: var(--text-muted);">لا توجد طلبات في هذا القسم حالياً.</div>`;
+        return;
+      }
+
+      list.innerHTML = filtered.map((o) => `
+        <div class="order-card">
+          <div class="order-top">
+            <div class="client-name">${o.clientName} <span style="color:var(--text-muted); font-size:0.78rem;">#${String(o.id).slice(-6)}</span></div>
+            <div class="order-price">${FIXED_PRICE.toLocaleString("ar-DZ")} د.ج</div>
+          </div>
+          <div class="order-meta">
+            <span>✂️ ${o.service}</span>
+            <span>🕒 ${o.timeSlot}</span>
+            ${statusBadge(o.status)}
+          </div>
+          ${o.status === "working" ? `
+            <div class="timer-box">
+              <span>مؤقت الجلسة الحالي</span>
+              <strong class="live-timer" data-started="${o.startedAt}">${formatElapsed(o.startedAt)}</strong>
+            </div>
+          ` : ""}
+          <div class="order-actions">
+            ${o.status === "pending" ? `
+              <button class="act-btn btn-accept" onclick="changeOrderStatus('${o.id}', 'accepted')">قبول الطلب</button>
+              <button class="act-btn btn-reject" onclick="changeOrderStatus('${o.id}', 'cancelled')">رفض</button>
+            ` : ""}
+            ${o.status === "accepted" ? `
+              <button class="act-btn btn-start" onclick="changeOrderStatus('${o.id}', 'working')">بدء الحلاقة</button>
+            ` : ""}
+            ${o.status === "working" ? `
+              <button class="act-btn btn-done" onclick="changeOrderStatus('${o.id}', 'completed')">إتمام الطلب</button>
+            ` : ""}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderDashboard() {
+      if (!state.barber) return;
+      document.getElementById("loginView").classList.add("hidden");
+      document.getElementById("dashboardView").classList.remove("hidden");
+
+      document.getElementById("dashName").textContent = state.barber.name;
+      document.getElementById("dashPhone").textContent = state.barber.phone;
+      document.getElementById("dashAvatarImg").src = state.barber.avatar || DEFAULT_AVATAR;
+      document.getElementById("dashShopImg").src = state.barber.shop || DEFAULT_SHOP;
+
+      const availBtn = document.getElementById("availabilityBtn");
+      if (state.barber.available) {
+        availBtn.textContent = "متاح للطلبات";
+        availBtn.className = "availability-toggle avail-online";
+      } else {
+        availBtn.textContent = "مشغول حالياً";
+        availBtn.className = "availability-toggle avail-busy";
+      }
+
+      renderStats();
+      renderOrders();
+    }
+
+    async function renderApp() {
+      if (state.barber && state.barber.name && state.barber.phone) {
+        renderDashboard();
+        if (!state.barber.id && supabase) {
+          state.barber = await resolveOrSyncBarber(state.barber);
+          saveLocalState();
+          renderDashboard();
+        }
+        await fetchAndSubscribeBookings(state.barber.id);
+      } else {
+        setDbBadge(false, isSupabaseConfigured ? "جاهز لتسجيل الدخول" : "أضف مفاتيح Supabase أولاً");
+        document.getElementById("dashboardView").classList.add("hidden");
+        document.getElementById("loginView").classList.remove("hidden");
+      }
+    }
+
+    setInterval(() => {
+      document.querySelectorAll(".live-timer").forEach((el) => {
+        const started = Number(el.dataset.started);
+        if (started) el.textContent = formatElapsed(started);
+      });
+    }, 1000);
+
+    renderApp();
+  </script> 
+const SUPABASE_URL = "https://njepfntyxrqpcdjmiyxx.supabase.co/rest/v1/";
+const SUPABASE_ANON_KEY = "sb_publishable_VZkDq4TUv7c0bm2o3J_hyA_mV2eg8_g";
