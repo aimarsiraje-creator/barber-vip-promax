@@ -6,8 +6,8 @@
 
     const FIXED_PRICE = 1500;
     const isSupabaseConfigured =
-      !SUPABASE_URL.includes("YOUR_PROJECT_REF") &&
-      !SUPABASE_ANON_KEY.includes("YOUR_SUPABASE_ANON_KEY");
+      !SUPABASE_URL.includes("https://njepfntyxrqpcdjmiyxx.supabase.co/rest/v1/") &&
+      !SUPABASE_ANON_KEY.includes("sb_publishable_VZkDq4TUv7c0bm2o3J_hyA_mV2eg8_g");
 
     const supabase = isSupabaseConfigured
       ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
